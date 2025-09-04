@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>📷 QR & Barcode Scanner</title>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    :root {
+      --bg:#0b1020; --card:#151b2e; --accent:#60a5fa; --text:#e5e7eb; --muted:#9ca3af;
+    }
+    *{box-sizing:border-box}
+    body{margin:0; font-family:system-ui,Segoe UI,Roboto; background:var(--bg); color:var(--text);}
+    .wrap{max-width:900px; margin:24px auto; padding:16px;}
+    h1{font-size:clamp(20px,2.5vw,28px); margin:0 0 12px}
+    .controls{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px}
+    select, button, input[type=file]{
+      background:var(--card); color:var(--text); border:1px solid #2a3353; border-radius:12px;
+      padding:10px 14px; cursor:pointer; transition:.2s; font-size:14px;
+    }
+    button:hover, select:hover, input[type=file]:hover{border-color:#3f4a72}
+    button.primary{background:linear-gradient(180deg,#2563eb,#1e40af); border:none}
+    button.ghost{background:transparent; border:1px dashed #33406a}
+    input[type=file]{padding:8px; border:dashed 1px #3f4a72}
+    .grid{display:grid; grid-template-columns: 1fr 360px; gap:16px}
+    @media (max-width:900px){ .grid{grid-template-columns:1fr} }
+    .card{background:var(--card); border:1px solid #1f2744; border-radius:16px; padding:14px}
+    #reader{border-radius:12px; overflow:hidden; background:#000; height:300px}
+    .qrbox{display:flex; align-items:center; gap:10px; padding:10px; border-radius:12px;
+           background:#0e162e; word-break:break-all; min-height:40px}
+    .qrbox code{color:#bbf7d0}
+    .muted{color:var(--muted); font-size:13px}
+    .row{display:flex; gap:8px; flex-wrap:wrap; margin-top:10px}
+    .pill{font-size:12px; padding:4px 8px; border-radius:999px; background:#0f1a38;
+          border:1px solid #273159; color:#cbd5e1}
+    a.btn{display:inline-block; text-decoration:none}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>📷 QR & Barcode Scanner</h1>
+    <div class="controls">
+      <select id="cameraSelect" title="Camera"></select>
+      <button id="startBtn" class="primary">Start</button>
+      <button id="stopBtn">Stop</button>
+      <button id="pauseBtn" class="ghost">Pause</button>
+      <button id="resumeBtn" class="ghost">Resume</button>
+      <input type="file" id="fileInput" accept="image/*">
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div id="reader"></div>
+        <div class="muted" style="margin-top:8px">
+          Tip: On first use, the browser will ask for camera permission.
+          You can also scan by uploading a QR image from above if you prefer.
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Scan result</h3>
+        <div id="result" class="qrbox"><span class="muted">No QR/Barcode has been scanned yet…</span></div>
+        <div class="row">
+          <button id="copyBtn">Copy</button>
+          <a id="openLink" class="btn" target="_blank"><button>Open as Link</button></a>
+          <span id="formatTag" class="pill">format: —</span>
+          <span id="countTag" class="pill">scans: 0</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const cameraSelect = document.getElementById('cameraSelect');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const resumeBtn = document.getElementById('resumeBtn');
+    const resultBox = document.getElementById('result');
+    const copyBtn = document.getElementById('copyBtn');
+    const openLink = document.getElementById('openLink');
+    const formatTag = document.getElementById('formatTag');
+    const countTag = document.getElementById('countTag');
+    const fileInput = document.getElementById('fileInput');
+
+    let html5QrCode = new Html5Qrcode("reader");
+    let running = false;
+    let scanCount = 0;
+
+    // Load cameras
+    async function loadCameras() {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d => d.kind === "videoinput");
+      cameraSelect.innerHTML = "";
+      cams.forEach((d, i) => {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Camera ${i+1}`;
+        cameraSelect.appendChild(opt);
+      });
+    }
+
+    function beep() {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.connect(g); g.connect(ctx.destination);
+      o.type = 'sine'; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.001, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.1, ctx.currentTime + 0.02);
+      o.start();
+      setTimeout(()=>{ o.stop(); ctx.close(); }, 120);
+    }
+
+    function setResult(text, format) {
+      resultBox.innerHTML = "";
+      const c = document.createElement('code');
+      c.textContent = text;
+      resultBox.appendChild(c);
+      formatTag.textContent = `format: ${format}`;
+      countTag.textContent = `scans: ${++scanCount}`;
+      openLink.removeAttribute('href');
+      try { const url = new URL(text); openLink.setAttribute('href', url.href); } catch {}
+    }
+
+    // Camera scanning
+    async function start() {
+      if (running) return;
+      const cameraId = cameraSelect.value;
+      try {
+        await html5QrCode.start(
+          cameraId ? { deviceId: { exact: cameraId } } : { facingMode: "environment" },
+          { fps: 10, qrbox: 250 },
+          (decodedText, decodedResult) => {
+            beep();
+            const fmt = decodedResult?.result?.format?.formatName || 'qr';
+            setResult(decodedText, fmt);
+          }
+        );
+        running = true;
+      } catch(e) { alert('Could not start camera: ' + e); }
+    }
+
+    async function stop() { 
+      if (!running) return;
+      await html5QrCode.stop();
+      await html5QrCode.clear();
+      running = false;
+    }
+    async function pause() { if(running) html5QrCode.pause(true); }
+    async function resume() { if(running) html5QrCode.resume(); }
+
+    // Copy result
+    copyBtn.addEventListener('click', async () => {
+      const text = resultBox.textContent.trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(()=> copyBtn.textContent = 'Copy', 1000);
+      } catch { alert('Copy failed.'); }
+    });
+
+    // File upload scan
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const decodedResult = await html5QrCode.scanFile(file, true); // true = show preview
+        beep();
+        setResult(decodedResult.decodedText, decodedResult.result?.format?.formatName || 'qr');
+      } catch(err) { alert("Scan failed: " + err); }
+    });
+
+    startBtn.addEventListener('click', start);
+    stopBtn.addEventListener('click', stop);
+    pauseBtn.addEventListener('click', pause);
+    resumeBtn.addEventListener('click', resume);
+
+    loadCameras();
+  </script>
+</body>
+</html>
